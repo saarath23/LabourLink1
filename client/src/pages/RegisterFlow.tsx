@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useToast } from '../components/Toast';
 import { MapSelector } from '../components/MapSelector';
 import { DatabaseDriver, LocationData } from '../drivers/DatabaseDriver';
+import { supabase } from '../lib/supabase';
 import { 
-  User, Users, MapPin, Phone, ShieldCheck, CheckCircle2, ChevronRight, ChevronLeft, Upload, Loader2 
+  User, Users, MapPin, Phone, ShieldCheck, CheckCircle2, ChevronRight, ChevronLeft, Upload, Loader2, Compass 
 } from 'lucide-react';
 
 const SKILLS_LIST = [
@@ -24,6 +25,7 @@ export const RegisterFlow: React.FC = () => {
 
   const [regType, setRegType] = useState<'select' | 'solo' | 'group'>('select');
   const [step, setStep] = useState(1);
+  const [currentUser, setCurrentUser] = useState<any>(null);
 
   // Form State
   const [name, setName] = useState('');
@@ -38,17 +40,42 @@ export const RegisterFlow: React.FC = () => {
   
   const [primarySkill, setPrimarySkill] = useState(SKILLS_LIST[0]);
   const [experience, setExperience] = useState<number>(2);
-  const [expectedWage, setExpectedWage] = useState<number>(600);
+  const [expectedWage, setExpectedWage] = useState<'1000–1200' | '1200–1400' | '1400–1600' | '1600–1800' | '1800–2000' | '2000+'>('1000–1200');
   const [availableHours, setAvailableHours] = useState('08:00 AM - 06:00 PM');
   const [description, setDescription] = useState('');
   const [totalMembers, setTotalMembers] = useState<number>(5);
 
+  useEffect(() => {
+    const checkSession = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        showToast("Please sign in to complete your profile registration.", "error");
+        navigate('/login');
+        return;
+      }
+      
+      setCurrentUser(session.user);
+      
+      // Auto pre-fill details from session oauth metadata
+      const meta = session.user.user_metadata;
+      if (meta) {
+        setName(meta.full_name || '');
+        setEmail(meta.email || '');
+        if (meta.avatar_url) {
+          setProfilePhoto(meta.avatar_url);
+        }
+      }
+      if (session.user.phone) {
+        setPhone(session.user.phone.replace('+91', ''));
+        setIsOtpVerified(true);
+      }
+    };
+    checkSession();
+  }, []);
+
   // Verification Mocks
   const [aadhaar, setAadhaar] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpCode, setOtpCode] = useState('');
-  const [isOtpVerified, setIsOtpVerified] = useState(false);
-  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
+  const [isOtpVerified, setIsOtpVerified] = useState(true);
 
   // Location State
   const [location, setLocation] = useState<LocationData>({
@@ -101,70 +128,16 @@ export const RegisterFlow: React.FC = () => {
     );
   };
 
-  // OTP MOCK LOGIC (Hits server proxy or simulates client-side)
-  const sendOtpRequest = async () => {
-    if (!phone || phone.length < 10) {
-      showToast("Please enter a valid mobile number", "error");
-      return;
-    }
 
-    setOtpSent(true);
-    showToast(t('otpSent'), "info");
-
-    try {
-      const res = await fetch('http://localhost:5000/api/auth/send-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone })
-      });
-      const data = await res.json();
-      if (data.otp) {
-        console.log(`[DEV ONLY] SMS OTP Code is: ${data.otp}`);
-      }
-    } catch (e) {
-      console.warn("Backend server not responding. Falling back to local client OTP simulation.");
-    }
-  };
-
-  const verifyOtpRequest = async () => {
-    if (!otpCode) {
-      showToast("Please enter the 6-digit verification code", "error");
-      return;
-    }
-
-    setIsVerifyingOtp(true);
-    
-    // Express simulation check
-    try {
-      const res = await fetch('http://localhost:5000/api/auth/verify-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, otp: otpCode })
-      });
-      
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setIsOtpVerified(true);
-        showToast(t('otpSuccess'), "success");
-        setIsVerifyingOtp(false);
-        return;
-      }
-    } catch (e) {
-      console.warn("Fallback to client verification check");
-    }
-
-    // Client-side master bypass fallback code
-    if (otpCode === '123456' || otpCode.length === 6) {
-      setIsOtpVerified(true);
-      showToast(t('otpSuccess'), "success");
-    } else {
-      showToast(t('otpError'), "error");
-    }
-    setIsVerifyingOtp(false);
-  };
 
   // Register worker execution
-  const handleRegisterSubmit = () => {
+  const handleRegisterSubmit = async () => {
+    if (!currentUser) {
+      showToast("Authentication session expired. Please log in again.", "error");
+      navigate('/login');
+      return;
+    }
+
     if (!isOtpVerified) {
       showToast("Please verify your phone number via OTP first", "error");
       return;
@@ -200,13 +173,33 @@ export const RegisterFlow: React.FC = () => {
       })
     };
 
-    const newWorker = DatabaseDriver.registerWorker(baseData);
+    const success = await DatabaseDriver.registerWorker(currentUser.id, baseData as any);
     
-    // Automatically log in as the registered user
-    DatabaseDriver.loginAsWorker(phone);
-    
-    showToast("Registration successful! Undergoing admin review.", "success");
-    navigate('/dashboard');
+    if (success) {
+      if (DatabaseDriver.REQUIRE_ADMIN_APPROVAL) {
+        showToast("Registration successful! Undergoing admin review.", "success");
+      } else {
+        showToast("Registration successful! Your profile is active.", "success");
+      }
+      navigate('/worker/dashboard', { replace: true });
+    } else {
+      showToast("Failed to submit registration. Please check inputs and try again.", "error");
+    }
+  };
+
+  const handleHirerRegister = async () => {
+    if (!currentUser) return;
+    try {
+      const success = await DatabaseDriver.registerHirer(currentUser.id);
+      if (success) {
+        showToast("Successfully registered as a Hirer!", "success");
+        navigate('/hirer/dashboard', { replace: true });
+      } else {
+        showToast("Failed to register as a Hirer. Please try again.", "error");
+      }
+    } catch (err: any) {
+      showToast(err.message || "Registration failed.", "error");
+    }
   };
 
   // Group register leaders details fallback names
@@ -249,6 +242,20 @@ export const RegisterFlow: React.FC = () => {
               </div>
               <ChevronRight className="w-6 h-6 text-slate-300 ml-auto" />
             </div>
+
+            <div 
+              onClick={handleHirerRegister}
+              className="bg-white dark:bg-slate-900 border-2 border-slate-100 dark:border-slate-800 hover:border-amber-500 p-6 rounded-3xl cursor-pointer shadow-premium hover:shadow-lg transition-all group flex gap-6 items-center active:scale-98"
+            >
+              <div className="w-16 h-16 bg-amber-500/10 rounded-2xl flex items-center justify-center text-amber-500 group-hover:bg-amber-500 group-hover:text-white transition-all shrink-0">
+                <Compass className="w-8 h-8" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="font-bold text-lg text-slate-800 dark:text-slate-100">Hire Workers (Hirer)</h3>
+                <p className="text-sm text-slate-500 dark:text-slate-400">Search, contact, and hire daily wage workers or teams near your location.</p>
+              </div>
+              <ChevronRight className="w-6 h-6 text-slate-300 ml-auto" />
+            </div>
           </div>
         </div>
       )}
@@ -285,7 +292,7 @@ export const RegisterFlow: React.FC = () => {
                       type="text"
                       value={name}
                       onChange={e => setName(e.target.value)}
-                      placeholder="e.g. Ramesh Kumar Reddy"
+                      placeholder="e.g. Rajesh Sharma"
                       className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none focus:border-primary text-sm font-medium"
                     />
                   </div>
@@ -425,12 +432,18 @@ export const RegisterFlow: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
                     <label className="text-xs font-bold text-slate-500 uppercase">{t('expectedWage')}</label>
-                    <input
-                      type="number"
+                    <select
                       value={expectedWage}
-                      onChange={e => setExpectedWage(parseInt(e.target.value))}
-                      className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none focus:border-primary text-sm font-medium"
-                    />
+                      onChange={e => setExpectedWage(e.target.value as any)}
+                      className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none focus:border-primary text-sm font-semibold text-slate-800 dark:text-slate-100"
+                    >
+                      <option value="1000–1200">1000–1200</option>
+                      <option value="1200–1400">1200–1400</option>
+                      <option value="1400–1600">1400–1600</option>
+                      <option value="1600–1800">1600–1800</option>
+                      <option value="1800–2000">1800–2000</option>
+                      <option value="2000+">2000+</option>
+                    </select>
                   </div>
 
                   <div className="space-y-1">
@@ -515,51 +528,7 @@ export const RegisterFlow: React.FC = () => {
                   />
                 </div>
 
-                {/* Phone verification simulator */}
-                <div className="border border-slate-200 dark:border-slate-800 rounded-2xl p-4 bg-slate-55/40 dark:bg-slate-950/20 space-y-3">
-                  <h4 className="text-xs font-bold text-slate-600 dark:text-slate-300 uppercase flex items-center gap-1">
-                    <ShieldCheck className="w-4 h-4 text-primary" /> Phone Verification Check
-                  </h4>
-                  
-                  {!otpSent ? (
-                    <button
-                      type="button"
-                      onClick={sendOtpRequest}
-                      className="w-full py-2.5 bg-primary text-white rounded-xl text-xs font-bold shadow-sm"
-                    >
-                      Send Verification SMS OTP
-                    </button>
-                  ) : (
-                    <div className="space-y-2">
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={otpCode}
-                          onChange={e => setOtpCode(e.target.value)}
-                          placeholder="Enter 6-digit OTP code"
-                          className="flex-1 px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-xs font-semibold outline-none focus:border-primary text-center"
-                        />
-                        <button
-                          type="button"
-                          onClick={verifyOtpRequest}
-                          disabled={isVerifyingOtp}
-                          className="px-4 py-2 bg-emerald-500 text-white rounded-lg text-xs font-bold flex items-center gap-1"
-                        >
-                          {isVerifyingOtp ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Verify"}
-                        </button>
-                      </div>
-                      {isOtpVerified ? (
-                        <div className="text-xs font-semibold text-emerald-500 flex items-center gap-1">
-                          <CheckCircle2 className="w-4 h-4" /> Phone OTP Verified successfully!
-                        </div>
-                      ) : (
-                        <div className="text-[10px] text-slate-400">
-                          Hint: Enter standard code <strong>123456</strong> to verify or check terminal.
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+
               </div>
             )}
           </div>

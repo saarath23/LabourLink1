@@ -16,28 +16,31 @@ export const WorkerDashboard: React.FC = () => {
   const [worker, setWorker] = useState<WorkerProfile | null>(null);
   const [jobs, setJobs] = useState<JobRequest[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
-  const [loginPhone, setLoginPhone] = useState('');
+
 
   // Reload data helper
-  const reloadData = () => {
-    const activeSession = DatabaseDriver.getCurrentSession();
+  const reloadData = async () => {
+    const activeSession = await DatabaseDriver.getCurrentSession();
     setSession(activeSession);
 
     if (activeSession && activeSession.role === 'labor') {
-      const profile = DatabaseDriver.getWorkerById(activeSession.id);
+      const profile = await DatabaseDriver.getWorkerById(activeSession.id);
       if (profile) {
         setWorker(profile);
         // Load jobs for this worker
-        const allJobs = DatabaseDriver.getJobRequests();
+        const allJobs = await DatabaseDriver.getJobRequests();
         setJobs(allJobs.filter(j => j.workerId === profile.id));
         // Load reviews
-        setReviews(DatabaseDriver.getReviews(profile.id));
+        const allReviews = await DatabaseDriver.getReviews(profile.id);
+        setReviews(allReviews);
       }
     }
   };
 
   useEffect(() => {
     reloadData();
+
+
 
     // Subscribe to database realtime updates
     const unsubscribe = DatabaseDriver.subscribe((event) => {
@@ -49,45 +52,23 @@ export const WorkerDashboard: React.FC = () => {
     return () => unsubscribe();
   }, []);
 
-  const handleStatusChange = (status: 'Available' | 'Busy' | 'Already Hired') => {
+  const handleStatusChange = async (status: 'Available' | 'Busy' | 'Already Hired' | 'Payment Pending') => {
     if (!worker) return;
-    DatabaseDriver.updateWorkerAvailability(worker.id, status);
+    await DatabaseDriver.updateWorkerAvailability(worker.id, status, worker.isGroup);
     showToast(t('statusChangedSuccess'), 'success');
   };
 
-  const handleJobAction = (jobId: string, action: 'Accepted' | 'Declined' | 'Completed') => {
-    DatabaseDriver.updateJobStatus(jobId, action);
+  const handleJobAction = async (jobId: string, action: 'Accepted' | 'Declined' | 'Completed') => {
+    if (!worker) return;
+    const targetJob = jobs.find(j => j.id === jobId);
+    if (!targetJob) return;
+
+    await DatabaseDriver.updateJobStatus(jobId, action, worker.id, targetJob.hirerId, worker.isGroup);
     showToast(`Job status marked as ${action}`, 'success');
   };
 
-  // Mock Login Handler
-  const handleMockLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!loginPhone) {
-      showToast("Please enter a registered phone number", "error");
-      return;
-    }
-    const res = DatabaseDriver.loginAsWorker(loginPhone);
-    if (res.success) {
-      showToast("Logged in successfully!", "success");
-      reloadData();
-    } else {
-      showToast(res.error || "Login failed", "error");
-    }
-  };
-
-  // Quick select login to help testing
-  const selectMockWorker = (phone: string) => {
-    setLoginPhone(phone);
-    const res = DatabaseDriver.loginAsWorker(phone);
-    if (res.success) {
-      showToast("Logged in successfully!", "success");
-      reloadData();
-    }
-  };
-
-  const handleLogout = () => {
-    DatabaseDriver.logout();
+  const handleLogout = async () => {
+    await DatabaseDriver.logout();
     setSession(null);
     setWorker(null);
     showToast("Logged out successfully.", "info");
@@ -96,50 +77,37 @@ export const WorkerDashboard: React.FC = () => {
 
   // If not logged in as labor, show a beautiful login selector page
   if (!session || session.role !== 'labor' || !worker) {
-    const registeredLabors = DatabaseDriver.getWorkers();
     return (
-      <div className="max-w-md mx-auto px-4 py-12 animate-fade-in">
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-100 dark:border-slate-800 p-8 shadow-premium space-y-6">
-          <div className="text-center space-y-2">
-            <h1 className="text-2xl font-bold font-display">{t('workerDashboardTitle')} Login</h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400">Log in to manage jobs and toggle availability status.</p>
+      <div className="flex items-center justify-center min-h-[50vh]">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+      </div>
+    );
+  }
+
+  // Check if verified when admin approval is required
+  if (DatabaseDriver.REQUIRE_ADMIN_APPROVAL && !worker.isVerified) {
+    return (
+      <div className="max-w-md mx-auto px-4 py-16 animate-fade-in">
+        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-100 dark:border-slate-800 p-8 shadow-premium space-y-6 text-center">
+          <div className="w-16 h-16 bg-amber-500/10 rounded-2xl flex items-center justify-center text-amber-500 mx-auto">
+            <Clock className="w-8 h-8 animate-pulse" />
           </div>
-
-          <form onSubmit={handleMockLogin} className="space-y-4">
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-500 uppercase">{t('mobileNumber')}</label>
-              <input
-                type="tel"
-                value={loginPhone}
-                onChange={e => setLoginPhone(e.target.value)}
-                placeholder="Enter registered mobile number"
-                className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none focus:border-primary text-sm font-medium"
-              />
-            </div>
+          <div className="space-y-2">
+            <h1 className="text-2xl font-bold font-display">Awaiting Approval</h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400">
+              Your profile registration has been submitted for operator review.
+            </p>
+            <p className="text-xs text-slate-400">
+              Once verified by our team, you will receive full access to manage your daily availability status, view incoming job bookings, and accept payments.
+            </p>
+          </div>
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
             <button
-              type="submit"
-              className="w-full py-3 bg-primary text-white rounded-xl text-sm font-bold shadow-md hover:bg-primary-dark transition-all"
+              onClick={handleLogout}
+              className="w-full py-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-350 rounded-xl text-sm font-bold shadow-sm transition-all"
             >
-              Sign In with OTP Simulation
+              Log Out
             </button>
-          </form>
-
-          <div className="space-y-3 pt-4 border-t border-slate-100 dark:border-slate-800">
-            <h4 className="text-xs font-bold text-slate-400 uppercase">Quick Select Demo Accounts:</h4>
-            <div className="flex flex-col gap-2">
-              {registeredLabors.slice(0, 3).map((w) => (
-                <button
-                  key={w.id}
-                  onClick={() => selectMockWorker(w.phone)}
-                  className="flex justify-between items-center px-4 py-3 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-100 dark:border-slate-800/80 rounded-xl text-xs font-semibold transition-all text-left text-slate-700 dark:text-slate-300"
-                >
-                  <div>
-                    <strong>{w.name}</strong> ({w.primarySkill})
-                  </div>
-                  <span className="text-slate-400">{w.phone} →</span>
-                </button>
-              ))}
-            </div>
           </div>
         </div>
       </div>

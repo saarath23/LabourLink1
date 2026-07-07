@@ -13,16 +13,22 @@ export const AdminDashboard: React.FC = () => {
   const { showToast } = useToast();
 
   const [session, setSession] = useState<any>(null);
-  const [adminPassword, setAdminPassword] = useState('');
   const [workers, setWorkers] = useState<WorkerProfile[]>([]);
   const [reports, setReports] = useState<UserReport[]>([]);
   const [jobs, setJobs] = useState<JobRequest[]>([]);
 
-  const reloadData = () => {
-    setSession(DatabaseDriver.getCurrentSession());
-    setWorkers(DatabaseDriver.getWorkers());
-    setReports(DatabaseDriver.getReports());
-    setJobs(DatabaseDriver.getJobRequests());
+  const reloadData = async () => {
+    const active = await DatabaseDriver.getCurrentSession();
+    setSession(active);
+    
+    const w = await DatabaseDriver.getWorkers();
+    setWorkers(w);
+    
+    const r = await DatabaseDriver.getReports();
+    setReports(r);
+    
+    const j = await DatabaseDriver.getJobRequests();
+    setJobs(j);
   };
 
   useEffect(() => {
@@ -37,38 +43,27 @@ export const AdminDashboard: React.FC = () => {
     return () => unsubscribe();
   }, []);
 
-  const handleAdminLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = DatabaseDriver.loginAsAdmin(adminPassword);
-    if (res.success) {
-      showToast("Access Granted. Welcome Administrator.", "success");
-      reloadData();
-    } else {
-      showToast(res.error || "Access Denied.", "error");
-    }
-  };
-
-  const handleApproveRegistration = (workerId: string) => {
-    DatabaseDriver.updateWorkerVerification(workerId, true);
+  const handleApproveRegistration = async (workerId: string) => {
+    const wObj = workers.find(x => x.id === workerId);
+    await DatabaseDriver.updateWorkerVerification(workerId, true, wObj?.isGroup || false);
     showToast("Worker registration successfully verified!", "success");
   };
 
-  const handleSuspendWorker = (workerId: string, reportId?: string) => {
-    // Delete worker from search listings
-    DatabaseDriver.deleteWorker(workerId);
+  const handleSuspendWorker = async (workerId: string, reportId?: string) => {
+    await DatabaseDriver.deleteWorker(workerId);
     if (reportId) {
-      DatabaseDriver.resolveReport(reportId);
+      await DatabaseDriver.resolveReport(reportId);
     }
     showToast("Worker suspended and account deleted from search database.", "success");
   };
 
-  const handleDismissReport = (reportId: string) => {
-    DatabaseDriver.resolveReport(reportId);
+  const handleDismissReport = async (reportId: string) => {
+    await DatabaseDriver.resolveReport(reportId);
     showToast("Report marked as resolved (dismissed).", "info");
   };
 
-  const handleLogout = () => {
-    DatabaseDriver.logout();
+  const handleLogout = async () => {
+    await DatabaseDriver.logout();
     setSession(null);
     showToast("Logged out from Admin panel.", "info");
     navigate('/');
@@ -77,35 +72,8 @@ export const AdminDashboard: React.FC = () => {
   // Secure login prompt if not admin session
   if (!session || session.role !== 'admin') {
     return (
-      <div className="max-w-sm mx-auto px-4 py-16 animate-fade-in">
-        <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-100 dark:border-slate-800 p-8 shadow-premium space-y-6">
-          <div className="text-center space-y-2">
-            <div className="w-12 h-12 bg-primary/10 rounded-2xl flex items-center justify-center text-primary mx-auto">
-              <Key className="w-6 h-6" />
-            </div>
-            <h1 className="text-xl font-bold font-display">{t('adminDashboardTitle')} Secure Area</h1>
-            <p className="text-xs text-slate-400">Restricted to authorized system operators.</p>
-          </div>
-
-          <form onSubmit={handleAdminLogin} className="space-y-4">
-            <div className="space-y-1">
-              <label className="text-xs font-bold text-slate-500 uppercase">Operator Password</label>
-              <input
-                type="password"
-                value={adminPassword}
-                onChange={e => setAdminPassword(e.target.value)}
-                placeholder="Enter password (use 'admin')"
-                className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl outline-none focus:border-primary text-sm font-medium text-center"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full py-3.5 bg-primary text-white rounded-xl text-sm font-bold shadow-md hover:bg-primary-dark transition-all active:scale-95"
-            >
-              Unlock Terminal
-            </button>
-          </form>
-        </div>
+      <div className="flex items-center justify-center min-h-[50vh]">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
       </div>
     );
   }

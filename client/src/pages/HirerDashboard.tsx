@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -36,6 +37,12 @@ export const HirerDashboard: React.FC = () => {
   const { showToast } = useToast();
   const [searchParams] = useSearchParams();
 
+  // Tabs & Session States
+  const [activeTab, setActiveTab] = useState<'find' | 'my-hires'>('find');
+  const [session, setSession] = useState<any>(null);
+  const [myHires, setMyHires] = useState<any[]>([]);
+  const [activePaymentJob, setActivePaymentJob] = useState<any | null>(null);
+
   // Search & Navigation States
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSkill, setSelectedSkill] = useState('All');
@@ -50,16 +57,17 @@ export const HirerDashboard: React.FC = () => {
 
   // Filter States
   const [filterType, setFilterType] = useState<'All' | 'Solo' | 'Group'>('All');
-  const [maxWage, setMaxWage] = useState<number>(5000);
+  const [selectedWageFilter, setSelectedWageFilter] = useState<string>('All');
   const [minExp, setMinExp] = useState<number>(0);
-  const [maxDistance, setMaxDistance] = useState<number>(15);
+  const [maxDistance, setMaxDistance] = useState<string | number>('All');
+  const [sortByDistance, setSortByDistance] = useState<'none' | 'nearest' | 'farthest'>('none');
   const [onlyVerified, setOnlyVerified] = useState(false);
   const [onlyAvailable, setOnlyAvailable] = useState(true);
 
   // Hiring Dialog state
   const [hiringWorker, setHiringWorker] = useState<WorkerProfile | null>(null);
   const [hiringDesc, setHiringDesc] = useState('');
-  const [hiringWage, setHiringWage] = useState<number>(600);
+  const [hiringWage, setHiringWage] = useState<string>('1000–1200');
   const [hirerName, setHirerName] = useState('');
   const [hirerPhone, setHirerPhone] = useState('');
 
@@ -74,16 +82,29 @@ export const HirerDashboard: React.FC = () => {
   // Load active workers from Database Driver
   const [allWorkers, setAllWorkers] = useState<WorkerProfile[]>([]);
 
-  const reloadWorkers = () => {
-    setAllWorkers(DatabaseDriver.getWorkers());
+  const reloadWorkers = async () => {
+    const list = await DatabaseDriver.getWorkers();
+    console.log("DEBUG reloadWorkers returned:", list);
+    setAllWorkers(list);
+  };
+
+  const reloadMyHires = async () => {
+    const activeSession = await DatabaseDriver.getCurrentSession();
+    setSession(activeSession);
+    if (activeSession) {
+      const allJobs = await DatabaseDriver.getJobRequests();
+      setMyHires(allJobs.filter(j => j.hirerId === activeSession.id));
+    }
   };
 
   useEffect(() => {
     reloadWorkers();
+    reloadMyHires();
 
     const unsubscribe = DatabaseDriver.subscribe((event) => {
       if (['WORKER_STATUS_UPDATED', 'WORKER_REGISTERED', 'WORKER_DELETED', 'JOB_REQUEST_CREATED', 'JOB_STATUS_UPDATED'].includes(event.type)) {
         reloadWorkers();
+        reloadMyHires();
       }
     });
 
@@ -116,12 +137,16 @@ export const HirerDashboard: React.FC = () => {
 
   // Filter Logic (Calculated efficiently via useMemo)
   const filteredWorkers = useMemo(() => {
-    return allWorkers
-      .map(w => ({
-        ...w,
-        // Append dynamically calculated distance from hirer current center
-        distance: getDistance(hirerLocation.lat, hirerLocation.lng, w.location.lat, w.location.lng)
-      }))
+    console.log("DEBUG: Computing filteredWorkers from allWorkers:", allWorkers);
+    const result = allWorkers
+      .map(w => {
+        const dist = getDistance(hirerLocation.lat, hirerLocation.lng, w.location.lat, w.location.lng);
+        console.log(`DEBUG: Distance to ${w.name} from (${hirerLocation.lat}, ${hirerLocation.lng}) to (${w.location.lat}, ${w.location.lng}) is ${dist} km`);
+        return {
+          ...w,
+          distance: dist
+        };
+      })
       .filter(w => {
         // Query match (Search by skill name, worker name, city, village)
         const q = searchQuery.toLowerCase();
@@ -141,14 +166,14 @@ export const HirerDashboard: React.FC = () => {
           (filterType === 'Solo' && !w.isGroup) ||
           (filterType === 'Group' && w.isGroup);
 
-        // Max wage match
-        const matchesWage = w.expectedWage <= maxWage;
+        // Wage dropdown match
+        const matchesWage = selectedWageFilter === 'All' || w.expectedWage === selectedWageFilter;
 
         // Experience match
         const matchesExp = w.experience >= minExp;
 
         // Distance match
-        const matchesDistance = w.distance <= maxDistance;
+        const matchesDistance = maxDistance === 'All' || w.distance <= Number(maxDistance);
 
         // Verified status match
         const matchesVerified = !onlyVerified || w.isVerified;
@@ -156,18 +181,45 @@ export const HirerDashboard: React.FC = () => {
         // Availability status match
         const matchesAvailability = !onlyAvailable || w.availabilityStatus === 'Available';
 
-        return (
-          matchesQuery &&
+        const match = matchesQuery &&
           matchesSkill &&
           matchesType &&
           matchesWage &&
           matchesExp &&
           matchesDistance &&
           matchesVerified &&
-          matchesAvailability
+          matchesAvailability;
+
+        const exclusions: string[] = [];
+        if (!matchesQuery) exclusions.push(`Query mismatch ("${searchQuery}")`);
+        if (!matchesSkill) exclusions.push(`Skill mismatch (worker: "${w.primarySkill}", selected: "${selectedSkill}")`);
+        if (!matchesType) exclusions.push(`Type mismatch (isGroup: ${w.isGroup}, filter: "${filterType}")`);
+        if (!matchesWage) exclusions.push(`Wage mismatch (worker: "${w.expectedWage}", filter: "${selectedWageFilter}")`);
+        if (!matchesExp) exclusions.push(`Experience mismatch (worker: ${w.experience} yrs, min: ${minExp} yrs)`);
+        if (!matchesDistance) exclusions.push(`Distance mismatch (worker: ${w.distance} km, max: ${maxDistance} km)`);
+        if (!matchesVerified) exclusions.push(`Verification mismatch (worker: isVerified=${w.isVerified}, filter: onlyVerified=${onlyVerified})`);
+        if (!matchesAvailability) exclusions.push(`Availability mismatch (worker: status="${w.availabilityStatus}", filter: onlyAvailable=${onlyAvailable})`);
+
+        console.log(
+          `WORKER_PIPELINE_TRACE: Worker Name: "${w.name}", ID: "${w.id}", Profile ID: "${w.id}", ` +
+          `is_verified: ${w.isVerified}, availability_status: "${w.availabilityStatus}", distance: ${w.distance} km. ` +
+          `Filter Passes: [Query: ${matchesQuery}, Skill: ${matchesSkill}, Type: ${matchesType}, Wage: ${matchesWage}, ` +
+          `Exp: ${matchesExp}, Distance: ${matchesDistance}, Verified: ${matchesVerified}, Available: ${matchesAvailability}]. ` +
+          `STATUS: ${match ? "INCLUDED" : `EXCLUDED because: ${exclusions.join(" | ")}`}`
         );
+
+        return match;
       });
-  }, [allWorkers, searchQuery, selectedSkill, filterType, maxWage, minExp, maxDistance, onlyVerified, onlyAvailable, hirerLocation]);
+
+    if (sortByDistance === 'nearest') {
+      result.sort((a, b) => a.distance - b.distance);
+    } else if (sortByDistance === 'farthest') {
+      result.sort((a, b) => b.distance - a.distance);
+    }
+
+    console.log("DEBUG: Final filteredWorkers list size:", result.length, "result:", result);
+    return result;
+  }, [allWorkers, searchQuery, selectedSkill, filterType, selectedWageFilter, minExp, maxDistance, sortByDistance, onlyVerified, onlyAvailable, hirerLocation]);
 
   // Execute Direct Dial action
   const handleCall = (phone: string, e: React.MouseEvent) => {
@@ -190,29 +242,146 @@ export const HirerDashboard: React.FC = () => {
   };
 
   // Confirmed booking flow logic
-  const handleConfirmHiring = () => {
+  const handleConfirmHiring = async () => {
+    if (!session) {
+      showToast("Please sign in first to hire workers.", "error");
+      navigate('/login');
+      return;
+    }
+
     if (!hiringWorker) return;
     if (!hirerName || !hirerPhone) {
       showToast("Please enter your name and phone number to request a booking.", "error");
       return;
     }
 
-    DatabaseDriver.createJobRequest(
+    const request = await DatabaseDriver.createJobRequest(
       hiringWorker.id,
+      session.id,
       hirerName,
       hirerPhone,
       hiringDesc || `Hiring request for ${hiringWorker.primarySkill}`,
-      hiringWage
+      hiringWage,
+      hiringWorker.isGroup
     );
 
-    showToast(t('jobRequested'), "success");
+    if (request) {
+      showToast(t('jobRequested'), "success");
+    } else {
+      showToast("Failed to send hiring request. Try again.", "error");
+    }
+
     setHiringWorker(null);
     setHiringDesc('');
   };
 
+  const loadRazorpayScript = () => {
+    return new Promise((resolve) => {
+      if ((window as any).Razorpay) {
+        resolve(true);
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+      script.async = true;
+      script.onload = () => resolve(true);
+      script.onerror = () => resolve(false);
+      document.body.appendChild(script);
+    });
+  };
+
+  const handlePayNow = async () => {
+    if (!activePaymentJob || !session) return;
+    
+    const res = await loadRazorpayScript();
+    if (!res) {
+      showToast("Could not load Razorpay SDK. Check connection.", "error");
+      return;
+    }
+
+    const wageRange = activePaymentJob.expectedWage || '1000–1200';
+    const baseWage = parseInt(wageRange.replace(/[^\d–]/g, '').split('–')[0]) || 1000;
+    const platformFee = 150;
+    const totalAmount = baseWage + platformFee;
+
+    const options = {
+      key: import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_test_zHnB3zC1aJ4P5D',
+      amount: totalAmount * 100, // paise
+      currency: 'INR',
+      name: 'LaborLink Platform',
+      description: `Payment for ${activePaymentJob.primarySkill || 'Services'}`,
+      handler: async (response: any) => {
+        showToast("Razorpay Payment Completed Successfully!", "success");
+
+        const paymentRecord = {
+          id: response.razorpay_payment_id || `pay_${Date.now()}`,
+          orderId: response.razorpay_order_id || `order_${Date.now()}`,
+          jobId: activePaymentJob.id,
+          hirerId: session.id,
+          workerId: activePaymentJob.workerId,
+          amount: totalAmount,
+          paymentMethod: 'Razorpay UPI/Cards',
+          status: 'Paid',
+          paidTime: new Date().toISOString()
+        };
+
+        await DatabaseDriver.recordPayment(paymentRecord as any, activePaymentJob.isGroup || false);
+        await DatabaseDriver.updateJobStatus(activePaymentJob.id, 'Completed', activePaymentJob.workerId, session.id, activePaymentJob.isGroup || false);
+
+        setActivePaymentJob(null);
+        reloadWorkers();
+        reloadMyHires();
+      },
+      prefill: {
+        name: session.name || '',
+        email: session.email || '',
+        contact: session.phone || ''
+      },
+      theme: {
+        color: '#2563EB'
+      }
+    };
+
+    const rzp = new (window as any).Razorpay(options);
+    rzp.open();
+  };
+
   return (
     <div className="space-y-6 pb-16">
-      {/* Search Header Row */}
+      {/* Tab Switcher if session is active */}
+      {session && (
+        <div className="flex border-b border-slate-200 dark:border-slate-800">
+          <button
+            onClick={() => setActiveTab('find')}
+            className={`px-6 py-3 text-sm font-bold border-b-2 transition-all ${
+              activeTab === 'find'
+                ? 'border-primary text-primary'
+                : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-350'
+            }`}
+          >
+            🔍 Find Workers
+          </button>
+          <button
+            onClick={() => setActiveTab('my-hires')}
+            className={`px-6 py-3 text-sm font-bold border-b-2 transition-all flex items-center gap-1.5 ${
+              activeTab === 'my-hires'
+                ? 'border-primary text-primary'
+                : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-350'
+            }`}
+          >
+            👥 My Active Hires
+            {myHires.filter(h => h.status === 'Accepted').length > 0 && (
+              <span className="px-2 py-0.5 bg-rose-500 text-white rounded-full text-[10px] font-extrabold animate-pulse">
+                {myHires.filter(h => h.status === 'Accepted').length}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'find' && (
+        <div className="space-y-6">
+          {/* Search Header Row */}
       <div className="space-y-4">
         <div className="flex flex-col md:flex-row gap-4 items-center">
           <div className="flex-1 w-full">
@@ -334,17 +503,21 @@ export const HirerDashboard: React.FC = () => {
             <div className="space-y-1.5">
               <div className="flex justify-between text-xs font-bold text-slate-400">
                 <span>{t('filterWage').toUpperCase()}</span>
-                <span className="text-primary font-bold">₹{maxWage}/Day</span>
+                <span className="text-primary font-bold">{selectedWageFilter}</span>
               </div>
-              <input
-                type="range"
-                min="300"
-                max="5000"
-                step="100"
-                value={maxWage}
-                onChange={e => setMaxWage(parseInt(e.target.value))}
-                className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-primary"
-              />
+              <select
+                value={selectedWageFilter}
+                onChange={e => setSelectedWageFilter(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-100 outline-none"
+              >
+                <option value="All">All Wages</option>
+                <option value="1000–1200">1000–1200</option>
+                <option value="1200–1400">1200–1400</option>
+                <option value="1400–1600">1400–1600</option>
+                <option value="1600–1800">1600–1800</option>
+                <option value="1800–2000">1800–2000</option>
+                <option value="2000+">2000+</option>
+              </select>
             </div>
 
             <div className="space-y-1.5">
@@ -368,30 +541,48 @@ export const HirerDashboard: React.FC = () => {
           <div className="space-y-4">
             <div className="space-y-1.5">
               <div className="flex justify-between text-xs font-bold text-slate-400">
-                <span>{t('filterDistance').toUpperCase()}</span>
-                <span className="text-primary font-bold">{maxDistance} km</span>
+                <span>DISTANCE LIMIT</span>
               </div>
-              <input
-                type="range"
-                min="1"
-                max="50"
-                step="1"
+              <select
                 value={maxDistance}
-                onChange={e => setMaxDistance(parseInt(e.target.value))}
-                className="w-full h-1.5 bg-slate-100 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-primary"
-              />
+                onChange={e => setMaxDistance(e.target.value === 'All' ? 'All' : parseInt(e.target.value))}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-100 outline-none"
+              >
+                <option value="All">Show All</option>
+                <option value="5">Within 5 km</option>
+                <option value="10">Within 10 km</option>
+                <option value="25">Within 25 km</option>
+                <option value="50">Within 50 km</option>
+                <option value="100">Within 100 km</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-xs font-bold text-slate-400">
+                <span>SORT BY DISTANCE</span>
+              </div>
+              <select
+                value={sortByDistance}
+                onChange={e => setSortByDistance(e.target.value as any)}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-100 outline-none"
+              >
+                <option value="none">No Sorting</option>
+                <option value="nearest">Nearest First</option>
+                <option value="farthest">Farthest First</option>
+              </select>
             </div>
 
             <button
               onClick={() => {
                 setFilterType('All');
-                setMaxWage(5000);
+                setSelectedWageFilter('All');
                 setMinExp(0);
-                setMaxDistance(15);
+                setMaxDistance('All');
+                setSortByDistance('none');
                 setOnlyVerified(false);
                 setOnlyAvailable(true);
               }}
-              className="w-full py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 rounded-xl text-xs font-bold shadow-sm transition-all"
+              className="w-full py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-350 rounded-xl text-xs font-bold shadow-sm transition-all"
             >
               Reset Filters
             </button>
@@ -406,7 +597,7 @@ export const HirerDashboard: React.FC = () => {
             mode="view"
             center={hirerLocation}
             workers={filteredWorkers}
-            radius={maxDistance}
+            radius={maxDistance === 'All' ? undefined : Number(maxDistance)}
             onWorkerSelect={(w) => navigate(`/profile/${w.id}`)}
           />
         </div>
@@ -512,6 +703,144 @@ export const HirerDashboard: React.FC = () => {
           )}
         </div>
       )}
+        </div>
+      )}
+
+      {/* Active Hired Workers Management View */}
+      {activeTab === 'my-hires' && (
+        <div className="space-y-6 animate-fade-in">
+          <div className="space-y-1">
+            <h3 className="text-lg font-bold font-display text-slate-800 dark:text-slate-150">My Hired Workers</h3>
+            <p className="text-xs text-slate-400">Track accepted jobs, pending verification claims, and manage platform fee payments.</p>
+          </div>
+
+          {myHires.length === 0 ? (
+            <div className="py-12 text-center text-slate-400 text-xs bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-6 shadow-sm">
+              🔍 You haven't sent any hiring requests yet. Go back to "Find Workers" to get started.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {myHires.map(job => {
+                const wObj = allWorkers.find(x => x.id === job.workerId);
+                return (
+                  <div key={job.id} className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 p-5 rounded-3xl shadow-premium flex flex-col justify-between space-y-4">
+                    <div className="flex justify-between items-start gap-4">
+                      <div className="flex items-center gap-3">
+                        <img 
+                          src={wObj?.profilePhoto || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100"} 
+                          className="w-10 h-10 rounded-xl object-cover shrink-0" 
+                        />
+                        <div>
+                          <h4 className="font-bold text-sm text-slate-805 dark:text-slate-200">{wObj?.name || 'Worker'}</h4>
+                          <span className="text-[10px] font-semibold text-primary uppercase">{wObj?.primarySkill || 'Handyman'}</span>
+                        </div>
+                      </div>
+                      <span className={`px-2.5 py-1 rounded text-[9px] font-extrabold ${
+                        job.status === 'Completed'
+                          ? 'bg-emerald-500/10 text-emerald-500 border border-emerald-500/20'
+                          : job.status === 'Accepted'
+                          ? 'bg-indigo-500/10 text-indigo-500 border border-indigo-500/20'
+                          : 'bg-amber-500/10 text-amber-500 border border-amber-500/20'
+                      }`}>
+                        {job.status === 'Accepted' ? 'ACTIVE HIRED' : job.status.toUpperCase()}
+                      </span>
+                    </div>
+
+                    <div className="bg-slate-50 dark:bg-slate-950/40 p-3.5 rounded-2xl border border-slate-100 dark:border-slate-800/80 text-xs text-slate-650 dark:text-slate-350 italic">
+                      "{job.description}"
+                    </div>
+
+                    <div className="flex justify-between items-center text-xs font-bold pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <span className="text-slate-400">Offered Wage:</span>
+                      <span className="text-slate-800 dark:text-slate-200">{job.expectedWage}</span>
+                    </div>
+                    
+                    {job.status === 'Accepted' && (
+                      <button
+                        onClick={() => setActivePaymentJob({
+                          id: job.id,
+                          workerId: job.workerId,
+                          workerName: wObj?.name || 'Worker',
+                          primarySkill: wObj?.primarySkill || 'Handyman',
+                          expectedWage: job.expectedWage,
+                          isGroup: wObj?.isGroup || false
+                        })}
+                        className="w-full py-3 bg-secondary hover:bg-secondary-dark text-white rounded-xl text-xs font-bold shadow-md transition-all active:scale-95 text-center flex items-center justify-center gap-1.5"
+                      >
+                        ⚡ Mark Work Completed
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Razorpay Checkout Payment Screen Modal */}
+      {activePaymentJob && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9999] flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-6 max-w-sm w-full space-y-4 shadow-2xl animate-scale-up">
+            <h3 className="text-lg font-bold font-display text-slate-800 dark:text-slate-150 flex items-center gap-1.5">
+              💳 Payment Invoice Screen
+            </h3>
+            
+            <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 space-y-2.5 text-xs">
+              <div className="flex justify-between text-slate-500">
+                <span>Worker Name:</span>
+                <strong className="text-slate-800 dark:text-slate-200">{activePaymentJob.workerName}</strong>
+              </div>
+              <div className="flex justify-between text-slate-500">
+                <span>Core Skill:</span>
+                <strong className="text-slate-800 dark:text-slate-200">{activePaymentJob.primarySkill}</strong>
+              </div>
+              <div className="flex justify-between text-slate-500">
+                <span>Job Status:</span>
+                <strong className="text-rose-500 font-bold">Payment Pending</strong>
+              </div>
+              <div className="flex justify-between text-slate-500 border-t border-slate-200 dark:border-slate-800 pt-2">
+                <span>Selected Wage:</span>
+                <strong className="text-slate-850 dark:text-slate-200">{activePaymentJob.expectedWage}</strong>
+              </div>
+              <div className="flex justify-between text-slate-500">
+                <span>Platform Fee:</span>
+                <strong className="text-slate-850 dark:text-slate-200">₹150.00</strong>
+              </div>
+              <div className="flex justify-between text-slate-800 dark:text-slate-100 border-t-2 border-dashed border-slate-200 dark:border-slate-800 pt-2.5 text-sm font-bold">
+                <span>Total Amount:</span>
+                <span className="text-primary font-black">
+                  ₹{parseInt(activePaymentJob.expectedWage.replace(/[^\d–]/g, '').split('–')[0]) + 150}.00
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-[10px] font-bold text-slate-400 uppercase">Select Payment Method</label>
+              <select className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <option value="UPI">UPI (Google Pay, PhonePe, Paytm)</option>
+                <option value="CARD">Credit / Debit Card</option>
+                <option value="NB">Net Banking</option>
+              </select>
+            </div>
+
+            <div className="flex gap-2 justify-end pt-2">
+              <button
+                onClick={() => setActivePaymentJob(null)}
+                className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-350 rounded-xl text-xs font-semibold active:scale-95 transition-all"
+              >
+                {t('cancel')}
+              </button>
+              <button
+                onClick={handlePayNow}
+                className="px-5 py-2.5 bg-primary hover:bg-primary-dark text-white rounded-xl text-xs font-bold shadow-md active:scale-95 transition-all"
+              >
+                Pay Now (Razorpay Sandbox)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Hiring Confirmation Popup Drawer Modal */}
       {hiringWorker && (
@@ -549,12 +878,18 @@ export const HirerDashboard: React.FC = () => {
               />
               <div className="space-y-1">
                 <label className="text-[10px] font-bold text-slate-400 uppercase">OFFERED DAILY WAGE (INR)</label>
-                <input
-                  type="number"
+                <select
                   value={hiringWage}
-                  onChange={e => setHiringWage(parseInt(e.target.value))}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold"
-                />
+                  onChange={e => setHiringWage(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-100"
+                >
+                  <option value="1000–1200">1000–1200</option>
+                  <option value="1200–1400">1200–1400</option>
+                  <option value="1400–1600">1400–1600</option>
+                  <option value="1600–1800">1600–1800</option>
+                  <option value="1800–2000">1800–2000</option>
+                  <option value="2000+">2000+</option>
+                </select>
               </div>
             </div>
 

@@ -30,16 +30,18 @@ export const WorkerProfile: React.FC = () => {
   // Hiring Form state inside profile page
   const [showHireModal, setShowHireModal] = useState(false);
   const [hiringDesc, setHiringDesc] = useState('');
-  const [hiringWage, setHiringWage] = useState<number>(600);
+  const [hiringWage, setHiringWage] = useState<string>('1000–1200');
   const [hirerName, setHirerName] = useState('');
   const [hirerPhone, setHirerPhone] = useState('');
+  const [session, setSession] = useState<any>(null);
 
-  const loadData = () => {
+  const loadData = async () => {
     if (id) {
-      const data = DatabaseDriver.getWorkerById(id);
+      const data = await DatabaseDriver.getWorkerById(id);
       if (data) {
         setWorker(data);
-        setReviews(DatabaseDriver.getReviews(id));
+        const list = await DatabaseDriver.getReviews(id);
+        setReviews(list);
         setHiringWage(data.expectedWage);
       }
     }
@@ -47,6 +49,16 @@ export const WorkerProfile: React.FC = () => {
 
   useEffect(() => {
     loadData();
+
+    const fetchSession = async () => {
+      const active = await DatabaseDriver.getCurrentSession();
+      setSession(active);
+      if (active) {
+        setHirerName(active.name || '');
+        setHirerPhone(active.phone || '');
+      }
+    };
+    fetchSession();
 
     // Subscribe to realtime database updates (e.g. status updates)
     const unsubscribe = DatabaseDriver.subscribe((event) => {
@@ -77,27 +89,38 @@ export const WorkerProfile: React.FC = () => {
     window.open(`https://www.google.com/maps/dir/?api=1&destination=${worker.location.lat},${worker.location.lng}`, '_blank');
   };
 
-  const handleHireSubmit = () => {
+  const handleHireSubmit = async () => {
     if (!worker) return;
+    if (!session) {
+      showToast("Please sign in first to hire workers.", "error");
+      navigate('/login');
+      return;
+    }
     if (!hirerName || !hirerPhone) {
       showToast("Please enter your name and phone number.", "error");
       return;
     }
 
-    DatabaseDriver.createJobRequest(
+    const request = await DatabaseDriver.createJobRequest(
       worker.id,
+      session.id,
       hirerName,
       hirerPhone,
       hiringDesc || `Hiring request for ${worker.primarySkill}`,
-      hiringWage
+      hiringWage,
+      worker.isGroup
     );
 
-    showToast(t('jobRequested'), "success");
+    if (request) {
+      showToast(t('jobRequested'), "success");
+    } else {
+      showToast("Failed to send hiring request. Try again.", "error");
+    }
     setShowHireModal(false);
     setHiringDesc('');
   };
 
-  const handleReviewSubmit = (e: React.FormEvent) => {
+  const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!id || !worker) return;
     if (!reviewerName || !newComment) {
@@ -106,7 +129,7 @@ export const WorkerProfile: React.FC = () => {
     }
 
     setSubmittingReview(true);
-    DatabaseDriver.submitReview(id, newRating, newComment, reviewerName);
+    await DatabaseDriver.submitReview(id, newRating, newComment, reviewerName, worker.isGroup);
     showToast("Thank you for your rating!", "success");
     setNewComment('');
     setReviewerName('');
@@ -114,14 +137,14 @@ export const WorkerProfile: React.FC = () => {
     loadData();
   };
 
-  const handleReportSubmit = () => {
+  const handleReportSubmit = async () => {
     if (!worker || !id) return;
     if (!reportReason || !reporterName) {
       showToast("Please fill in your name and report reason.", "error");
       return;
     }
 
-    DatabaseDriver.submitReport(id, worker.name, reportReason, reporterName);
+    await DatabaseDriver.submitReport(id, worker.name, reportReason, reporterName);
     showToast(t('reportedSuccess'), "success");
     setShowReportModal(false);
     setReportReason('');
@@ -479,12 +502,18 @@ export const WorkerProfile: React.FC = () => {
               />
               <div className="space-y-1">
                 <label className="text-[10px] font-bold text-slate-400 uppercase">OFFERED DAILY WAGE (INR)</label>
-                <input
-                  type="number"
+                <select
                   value={hiringWage}
-                  onChange={e => setHiringWage(parseInt(e.target.value))}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold"
-                />
+                  onChange={e => setHiringWage(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold text-slate-800 dark:text-slate-200 outline-none"
+                >
+                  <option value="1000–1200">1000–1200</option>
+                  <option value="1200–1400">1200–1400</option>
+                  <option value="1400–1600">1400–1600</option>
+                  <option value="1600–1800">1600–1800</option>
+                  <option value="1800–2000">1800–2000</option>
+                  <option value="2000+">2000+</option>
+                </select>
               </div>
             </div>
 
